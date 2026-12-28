@@ -1,0 +1,84 @@
+name: Wake Streamlit App
+
+on:
+  schedule:
+    # Runs 3 times daily (every 7-10 hours, IST 01:50 / 08:50 / 18:50)
+    # to stay under Streamlit Community Cloud's 12-hour sleep window
+    # and ensure the app is warm before NSE market open (09:15 IST).
+    - cron: '20 3 * * *'
+    - cron: '20 13 * * *'
+    - cron: '20 20 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  APP_URL: 'https://sdaz-nifty-swing-assistant-27.streamlit.app/'
+
+jobs:
+  wake:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Playwright & Chromium
+        run: |
+          pip install --quiet playwright
+          playwright install chromium
+          playwright install-deps chromium
+
+      - name: Visit app and wake if sleeping
+        run: |
+          python - <<'PY'
+          import os, re, time
+          from playwright.sync_api import sync_playwright
+
+          url = os.environ["APP_URL"]
+          wake_pattern = re.compile(r"get this app back up|wake this app|yes, get this app", re.I)
+
+          with sync_playwright() as p:
+              browser = p.chromium.launch(headless=True)
+              page = browser.new_page(viewport={"width": 1280, "height": 800})
+              print(f"Opening {url} ...")
+              page.goto(url, wait_until="domcontentloaded", timeout=60_000)
+              time.sleep(10)
+
+              def find_wake_button():
+                  btn = page.get_by_role("button", name=wake_pattern)
+                  if btn.count() > 0 and btn.first.is_visible():
+                      return btn.first
+                  for frame in page.frames:
+                      try:
+                          fbtn = frame.get_by_role("button", name=wake_pattern)
+                          if fbtn.count() > 0 and fbtn.first.is_visible():
+                              return fbtn.first
+                      except Exception:
+                          pass
+                  return None
+
+              wake_btn = find_wake_button()
+              if wake_btn is not None:
+                  print("App is sleeping — clicking wake button...")
+                  wake_btn.click()
+                  woke = False
+                  for attempt in range(18):  # up to 90s
+                      time.sleep(5)
+                      if find_wake_button() is None:
+                          print(f"App woke up after {(attempt + 1) * 5}s.")
+                          woke = True
+                          break
+                  if not woke:
+                      print("Warning: wake button still visible after 90s.")
+                  # Give the Streamlit script a moment to render initial content
+                  time.sleep(8)
+              else:
+                  print("App is already awake (no sleep button detected).")
+
+              print("Final page title:", page.title())
+              browser.close()
+          PY
